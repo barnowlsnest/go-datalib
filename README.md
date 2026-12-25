@@ -6,8 +6,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/barnowlsnest/go-datalib/v5.svg)](https://pkg.go.dev/github.com/barnowlsnest/go-datalib/v5)
 
 A dependency-light Go library of fundamental, generic data structures: linked lists,
-stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), a DAG, an LRU
-cache, and a sharded ID generator.
+stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), a DAG, LRU and
+ring caches, and a sharded ID generator.
 
 - **Generic** - built on Go generics and `cmp.Ordered`/`comparable` constraints, no `any` casting
 - **Idiomatic iteration** - range-over-func via the standard library `iter` package
@@ -52,6 +52,7 @@ cache, and a sharded ID generator.
 
 #### Caching
 - **LRU (Least Recently Used)** - Generic, thread-safe LRU cache with O(1) `Put`/`Get`/`Delete`, `Clear`, and automatic eviction of the least recently used entry at capacity
+- **Ring** - Generic, thread-safe cache of the newest entries of a sequence, with shared-lock reads, batch insert, and no allocation after creation
 
 ### Utilities
 
@@ -117,6 +118,13 @@ every node drains, the graph has no cycle.
 capacity the tail (least recently used) entry is evicted.
 
 ![pkg/lru: put, get and eviction at capacity 3](assets/lru.svg)
+
+### `pkg/ring` — newest entries of a sequence
+
+The ID picks the slot (`id % capacity`), so each new entry replaces the one exactly
+`capacity` older. A slot remembers its ID, and an older ID never replaces a newer one.
+
+![pkg/ring: batch put, replacement, range read across the wrap, and an ignored older ID](assets/ring.svg)
 
 ### `pkg/serial` — sharded ID generator
 
@@ -635,7 +643,73 @@ cache.Delete(1, 3)
 cache.Clear()
 ```
 
+### Ring Cache
+
+Use it instead of the LRU when IDs are sequential and readers want the newest entries,
+such as the tail of a log. Keep the LRU for sparse or random keys, or when popular
+entries should stay whatever their age.
+
+```go
+import (
+	"errors"
+	"github.com/barnowlsnest/go-datalib/v5/pkg/ring"
+)
+
+// Create a thread-safe ring that holds the newest 4 entries of a sequence.
+// A non-positive capacity falls back to the default (1024).
+cache := ring.New[string](4)
+
+// Store one entry, or a batch of consecutive IDs under one lock
+a, b, c, d, e := "a", "b", "c", "d", "e"
+cache.Put(1, &a)
+cache.PutRange(2, []*string{&b, &c, &d, &e})  // IDs 2 to 5; 5 replaces 1
+
+// An older ID never replaces a newer one, so late loads are harmless
+cache.Put(1, &a)  // Ignored: the slot holds 5
+
+value, err := cache.Get(5)  // Returns &e, nil
+if errors.Is(err, ring.ErrCacheMiss) {
+	// ID not cached
+}
+
+// Read consecutive IDs into a reusable slice. A gap returns the values before
+// it with ring.ErrCacheMiss, so the first missing ID is from + number of values.
+page := make([]*string, 0, 4)
+page, err = cache.GetRange(3, 5, page[:0])  // Returns [&c, &d, &e], nil
+page, err = cache.GetRange(4, 6, page[:0])  // Returns [&d, &e], ring.ErrCacheMiss
+
+// Remove a range of IDs or drop everything. The capacity is preserved.
+cache.DeleteRange(0, 3)
+size := cache.Len()  // Number of cached entries: 2
+cache.Clear()
+```
+
 ## Performance
+
+### Ring vs LRU Benchmarks (darwin/arm64, 10 CPUs, Go 1.27)
+
+Sequential IDs at capacity 4096, medians of 10 runs. Range operations cover 64 entries.
+
+| Operation                             | LRU                | Ring              | Speedup |
+|---------------------------------------|--------------------|-------------------|---------|
+| `Put`                                 | 117 ns, 3 allocs   | 16 ns, 0 allocs   | 7.3x    |
+| Put 64 entries ¹                      | 7553 ns, 192 allocs | 106 ns, 0 allocs | 71x     |
+| `Get`                                 | 15.9 ns            | 12.6 ns           | 1.3x    |
+| `GetRange`                            | 779 ns             | 91 ns             | 8.5x    |
+| `GetRange`, all CPUs                  | 905 ns             | 154 ns            | 5.9x    |
+| `GetRange`, all CPUs plus a writer    | 852 ns             | 148 ns            | 5.8x    |
+| `DeleteRange` and putting them back   | 5442 ns            | 1094 ns           | 5.0x    |
+| Memory per entry, without the value   | 76 B               | 16 B              | 4.8x less |
+
+¹ One `PutRange` on the ring; 64 `Put` calls on the LRU, which has no batch insert.
+
+These numbers are for the ring's intended use. The ring allocates all its slots up front,
+while the LRU grows as entries arrive. Reproduce them with:
+
+```bash
+go test -run '^$' -bench . -benchmem -count 10 ./pkg/ring | tee bench.txt
+benchstat -col /impl bench.txt
+```
 
 ### Serial Benchmarks (Apple M1 Max)
 
@@ -657,6 +731,7 @@ All data structures return copies of nodes during Pop/Shift/Dequeue operations w
 
 - **Serial package**: Fully thread-safe using atomic operations
 - **LRU cache**: Fully thread-safe using an internal mutex
+- **Ring cache**: Fully thread-safe using an internal read-write mutex; reads share the lock
 - **Linear data structures** (LinkedList, Stack, Queue): Require external synchronization for concurrent access
 - **Tree structures** (BST, Heap, Fenwick, MTree): Require external synchronization for concurrent access
 - **Graph structures** (DAG): Require external synchronization for concurrent access
@@ -677,6 +752,7 @@ All data structures return copies of nodes during Pop/Shift/Dequeue operations w
 | MTree          | O(1) attach              | O(1) detach              | O(n) traversal           | O(n)   |
 | DAG            | O(1)                     | O(1)                     | O(V+E) cycle detection   | O(V+E) |
 | LRU Cache      | O(1)                     | O(1) delete/evict        | O(1)                     | O(n)   |
+| Ring Cache     | O(1)                     | O(min(range, capacity))  | O(1)                     | O(capacity) |
 
 ### Performance Optimizations
 

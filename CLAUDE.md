@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Go data structures library (`go-datalib` v5) providing fundamental data structures including linked lists, stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), directed acyclic graphs, an LRU cache, and a thread-safe serial ID generator. The module uses modern Go features including generics and range-over-func iterators.
+This is a Go data structures library (`go-datalib` v5) providing fundamental data structures including linked lists, stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), directed acyclic graphs, LRU and ring caches, and a thread-safe serial ID generator. The module uses modern Go features including generics and range-over-func iterators.
 
 **Module:** `github.com/barnowlsnest/go-datalib/v5` (see `go.mod` for the required Go version)
 
@@ -16,6 +16,7 @@ This is a Go data structures library (`go-datalib` v5) providing fundamental dat
 - Run tests with coverage: `go test -cover ./...`
 - Run benchmarks: `go test -bench=. -benchmem ./...`
 - Run serial benchmarks: `go test -bench=. -benchmem ./pkg/serial`
+- Compare ring with LRU: `go test -run '^$' -bench=. -benchmem -count=10 ./pkg/ring > bench.txt && benchstat -col /impl bench.txt`
 
 ### Building
 - Build the module: `go build ./...`
@@ -31,7 +32,7 @@ This is a Go data structures library (`go-datalib` v5) providing fundamental dat
 
 ### Core Components
 
-The library is structured with a layered architecture across six packages:
+The library is structured with a layered architecture across seven packages:
 
 1. **Node Package** (`pkg/node/`): Provides the fundamental `Node` type for doubly-linked list structures
    - Constructors: `New(id, next, prev)` and `ID(id)` (shorthand for an unlinked node)
@@ -79,7 +80,14 @@ The library is structured with a layered architecture across six packages:
    - `Put()`, `Get()` (returns `ErrCacheMiss` on miss), `GetRange()` (consecutive keys under one lock, stops at the first miss), `Delete(keys ...uint64)`, `Clear()`, `Len()`, and eviction of the least-recently-used entry at capacity
    - Synchronized via an internal `sync.Mutex`
 
-6. **Serial Package** (`pkg/serial/`): Thread-safe sharded ID generator
+6. **Ring Package** (`pkg/ring/`): Generic, thread-safe cache of the newest entries of a sequence
+   - `Ring[T any]` keyed by sequential `uint64` IDs with `*T` values, backed by one slice: slot = `id % capacity`. Use `pkg/lru` for sparse or random keys
+   - `New(capacity int)` falls back to `defaultCapacity` (1024) for non-positive capacity and allocates every slot; later operations allocate nothing
+   - `Put()`, `PutRange()` (consecutive IDs under one lock), `Get()` (returns `ErrCacheMiss` on miss), `GetRange()` (appends to `dst`, stops at the first miss), `DeleteRange()`, `Clear()`, `Len()`
+   - Invariants: an older ID never replaces a newer one in its slot; a slot is empty when its value is nil, so nil values are ignored and ID 0 is valid; range loops must not wrap past the largest ID
+   - Synchronized via an internal `sync.RWMutex`; reads change nothing and share the lock
+
+7. **Serial Package** (`pkg/serial/`): Thread-safe sharded ID generator
    - `Serial` type with 64 shards padded with `cpu.CacheLinePad` (per-architecture cache line size) to prevent false sharing
    - `Next(key string) uint64` and `Current(key string) uint64`; `Seq()` returns a package-level singleton
    - FNV-1a hashing for key distribution
@@ -97,14 +105,14 @@ Iterators come from the stdlib `iter` package, and sorting from stdlib `slices`;
 
 ### Design Patterns
 
-- **Generics**: Extensive use throughout tree, heap, and LRU implementations
+- **Generics**: Extensive use throughout tree, heap, LRU, and ring implementations
 - **Options pattern**: Tree node and B-tree creation via functional options
 - **Clean separation of concerns**: Node handles structure, higher-level types handle operations
 - **Memory safety**: Node copies are returned during Pop/Shift to prevent memory leaks
 - **Defensive programming**: Nil checks and safe empty collection handling throughout
 - **Encapsulation**: Private fields with controlled public access via methods
 - **Iterator compatibility**: Range-over-func via stdlib `iter.Seq`/`iter.Seq2`
-- **Concurrency**: Sharded atomics in Serial; mutex in LRU; context-aware concurrent selection in Tree
+- **Concurrency**: Sharded atomics in Serial; mutex in LRU; read-write mutex in Ring; context-aware concurrent selection in Tree
 
 ### Testing Strategy
 
@@ -114,6 +122,7 @@ The project uses comprehensive test suites with testify:
 - **Tree package**: Tests for BST, B-tree, heap, Fenwick tree, segment, hierarchy, and generic nodes
 - **DAG package**: Graph construction, edge validation, memory consistency, cycle detection, concurrency, benchmarks, and error handling tests
 - **LRU package**: Capacity defaulting, hit/miss behavior, eviction order, delete, clear, and recency preservation
+- **Ring package**: Slot replacement, range reads and deletes, largest-ID edge cases, random operations checked against a simple model, concurrency (run with `-race`), and benchmarks against `pkg/lru`
 - **Serial package**: Concurrency tests and benchmarks for sharded ID generation
 - **Coverage**: All packages maintain thorough test coverage; 80% minimum enforced
 
@@ -130,7 +139,7 @@ Both resolve the toolchain from `go-version-file: go.mod`, so bumping the Go ver
 - All struct fields are private; use provided getter/setter methods
 - Node IDs are uint64 and immutable after creation
 - LinkedList, Stack, and Queue are not thread-safe; external synchronization required for concurrent access
-- Serial package is thread-safe by design (sharded atomics); LRU is thread-safe via an internal mutex
+- Serial package is thread-safe by design (sharded atomics); LRU is thread-safe via an internal mutex; Ring via an internal read-write mutex
 - Test files use testify/assert and testify/suite for organized test structure
 
 ## Sanity Checks
