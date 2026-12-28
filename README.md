@@ -327,6 +327,20 @@ buffered := tree.NewWithCapacity[string](byLength, 64)
 // Inspect and reset
 snapshot := heap.ToSlice() // Copy of the backing slice (heap order)
 heap.Clear()
+
+// Remove any element, not only the top one: an indexed heap keeps
+// each element's index up to date (-1 once it is removed)
+type task struct {
+    due   int
+    index int
+}
+tasks := tree.NewIndexedHeap(
+    func(a, b *task) bool { return a.due < b.due },
+    func(t *task, i int) { t.index = i },
+)
+t := &task{due: 5}
+tasks.Push(t)
+tasks.Remove(t.index) // O(log n)
 ```
 
 ### Fenwick Tree (Binary Indexed Tree)
