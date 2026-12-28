@@ -15,6 +15,9 @@ import (
 type Heap[T any] struct {
 	data []T
 	less func(T, T) bool // Comparison function: less(a, b) returns true if a should be higher in heap than b
+
+	// setIndex, when set, is told the new index of every element that moves.
+	setIndex func(T, int)
 }
 
 // NewHeap creates a new empty heap with the given comparison function.
@@ -64,6 +67,29 @@ func NewWithCapacity[T any](less func(T, T) bool, capacity int) *Heap[T] {
 	}
 }
 
+// NewIndexedHeap creates a new empty heap whose elements know their index, so
+// that any of them can be removed with Remove, not only the top one.
+//
+// The heap calls setIndex with an element and its index each time the element is
+// added or moved, and with -1 once it is removed. Before an element is added its
+// index means nothing: a field that is still 0 would make Remove take the top
+// element. setIndex must not use the heap.
+//
+// Example:
+//
+//	h := tree.NewIndexedHeap(
+//		func(a, b *Task) bool { return a.Due.Before(b.Due) },
+//		func(t *Task, i int) { t.index = i },
+//	)
+//	h.Push(task)
+//	h.Remove(task.index)
+func NewIndexedHeap[T any](less func(T, T) bool, setIndex func(T, int)) *Heap[T] {
+	h := NewHeap(less)
+	h.setIndex = setIndex
+
+	return h
+}
+
 // HeapFromSlice creates a heap from an existing slice using heapify.
 // This is more efficient than inserting elements one by one: O(n) vs O(n log n).
 //
@@ -85,6 +111,7 @@ func HeapFromSlice[T any](slice []T, less func(T, T) bool) *Heap[T] {
 // Time complexity: O(log n)
 func (h *Heap[T]) Push(value T) {
 	h.data = append(h.data, value)
+	h.placed(len(h.data) - 1)
 	h.bubbleUp(len(h.data) - 1)
 }
 
@@ -106,10 +133,41 @@ func (h *Heap[T]) Pop() (T, bool) {
 
 	// Restore heap property
 	if len(h.data) > 0 {
+		h.placed(0)
 		h.bubbleDown(0)
 	}
+	h.removed(root)
 
 	return root, true
+}
+
+// Remove removes and returns the element at index i in heap order, the order of
+// ToSlice. A heap from NewIndexedHeap tells its elements their index.
+// Returns the element and true if successful, or zero value and false if there is no such index.
+// Time complexity: O(log n)
+func (h *Heap[T]) Remove(i int) (T, bool) {
+	var zero T
+	if i < 0 || i >= len(h.data) {
+		return zero, false
+	}
+
+	value := h.data[i]
+	lastIdx := len(h.data) - 1
+
+	// Move last element into the gap, and drop the reference to it at the end
+	h.data[i] = h.data[lastIdx]
+	h.data[lastIdx] = zero
+	h.data = h.data[:lastIdx]
+
+	// The moved element comes from another branch, so it may belong further down or up
+	if i < lastIdx {
+		h.placed(i)
+		h.bubbleDown(i)
+		h.bubbleUp(i)
+	}
+	h.removed(value)
+
+	return value, true
 }
 
 // Peek returns the top element without removing it.
@@ -136,8 +194,13 @@ func (h *Heap[T]) IsEmpty() bool {
 }
 
 // Clear removes all elements from the heap.
-// Time complexity: O(1)
+// Time complexity: O(1), or O(n) for a heap from NewIndexedHeap
 func (h *Heap[T]) Clear() {
+	if h.setIndex != nil {
+		for _, value := range h.data {
+			h.setIndex(value, -1)
+		}
+	}
 	h.data = h.data[:0]
 }
 
@@ -148,6 +211,20 @@ func (h *Heap[T]) ToSlice() []T {
 	result := make([]T, len(h.data))
 	copy(result, h.data)
 	return result
+}
+
+// placed tells the element at index i its index.
+func (h *Heap[T]) placed(i int) {
+	if h.setIndex != nil {
+		h.setIndex(h.data[i], i)
+	}
+}
+
+// removed tells an element that it is no longer in the heap.
+func (h *Heap[T]) removed(value T) {
+	if h.setIndex != nil {
+		h.setIndex(value, -1)
+	}
 }
 
 // parent returns the index of the parent node.
@@ -173,6 +250,10 @@ func (h *Heap[T]) bubbleUp(i int) {
 		// If current element should be higher than parent, swap
 		if h.less(h.data[i], h.data[p]) {
 			h.data[i], h.data[p] = h.data[p], h.data[i]
+			if h.setIndex != nil {
+				h.placed(i)
+				h.placed(p)
+			}
 			i = p
 		} else {
 			break
@@ -205,6 +286,10 @@ func (h *Heap[T]) bubbleDown(i int) {
 
 		// Swap and continue
 		h.data[i], h.data[smallest] = h.data[smallest], h.data[i]
+		if h.setIndex != nil {
+			h.placed(i)
+			h.placed(smallest)
+		}
 		i = smallest
 	}
 }
