@@ -7,7 +7,7 @@
 
 A dependency-light Go library of fundamental, generic data structures: linked lists,
 stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), a DAG, LRU and
-ring caches, and a sharded ID generator.
+ring caches, a two-dimensional grid, and a sharded ID generator.
 
 - **Generic** - built on Go generics and `cmp.Ordered`/`comparable` constraints, no `any` casting
 - **Idiomatic iteration** - range-over-func via the standard library `iter` package
@@ -49,6 +49,9 @@ ring caches, and a sharded ID generator.
 
 #### Graph Structures
 - **DAG (Directed Acyclic Graph)** - Directed graph with cycle detection via Kahn's algorithm, group-based node organization
+
+#### Grids
+- **Grid** - Generic two-dimensional grid stored in one flat slice, with row, column and neighbor iteration, and transposed and sub-grid views that copy nothing
 
 #### Caching
 - **LRU (Least Recently Used)** - Generic, thread-safe LRU cache with O(1) `Put`/`Get`/`Delete`, `Clear`, and automatic eviction of the least recently used entry at capacity
@@ -133,6 +136,14 @@ increments that shard's counter, so the same key always gets the next value in
 its own sequence.
 
 ![pkg/serial: keys hashed to padded atomic shards](assets/serial.svg)
+
+### `pkg/grid` — two-dimensional grid in one slice
+
+Rows are stored one after another, so a cell is found with one multiplication. Views
+only change the steps between rows and columns: `Transposed` swaps them, and `SubGrid`
+keeps them but starts at another cell.
+
+![pkg/grid: cell lookup, neighbors, transposed view, and a fill through a sub-grid](assets/grid.svg)
 
 ## Installation
 
@@ -698,6 +709,52 @@ size := cache.Len()  // Number of cached entries: 2
 cache.Clear()
 ```
 
+### Grid
+
+```go
+import (
+	"errors"
+	"fmt"
+	"github.com/barnowlsnest/go-datalib/v5/pkg/grid"
+)
+
+g, err := grid.FromRows([][]int{
+	{1, 2, 3},
+	{4, 5, 6},
+	{7, 8, 9},
+})
+// Also: grid.NewFlattened[int](3, 3) for a zero-filled grid, and
+// grid.FromSlice(3, 3, values) for values listed row by row
+
+// Read and write cells by row and column
+value, err := g.GetCell(1, 2)  // Returns 6, nil
+err = g.SetCell(0, 0, 10)
+_, err = g.GetCell(3, 0)
+if errors.Is(err, grid.ErrOutOfRowsRange) {
+	// No such row; g.InBounds(3, 0) checks without an error
+}
+
+// Visit every cell, one row or column, or the cells around a position
+for pos, v := range g.All() {
+	fmt.Println(pos.Row, pos.Col, v)
+}
+for col, v := range g.Row(1, true) {  // false goes right to left
+	fmt.Println(col, v)  // 4, 5, 6
+}
+for pos, v := range g.Neighbors4(0, 0) {  // Neighbors8 adds the diagonals
+	fmt.Println(pos.Row, pos.Col, v)  // 2, then 4
+}
+
+// Views copy nothing and share cells with the original
+block, err := g.SubGrid(1, 1, 2, 2)  // Rows {5, 6} and {8, 9}
+block.Fill(0)                        // Also clears those cells in g
+flipped := g.Transposed()            // Rows become columns
+
+// Independent copies
+clone := g.Clone()
+rows := flipped.ToRows()  // [][]int{{10, 4, 7}, {2, 0, 0}, {3, 0, 0}}
+```
+
 ## Performance
 
 ### Ring vs LRU Benchmarks (darwin/arm64, 10 CPUs, Go 1.27)
@@ -749,6 +806,7 @@ All data structures return copies of nodes during Pop/Shift/Dequeue operations w
 - **Linear data structures** (LinkedList, Stack, Queue): Require external synchronization for concurrent access
 - **Tree structures** (BST, Heap, Fenwick, MTree): Require external synchronization for concurrent access
 - **Graph structures** (DAG): Require external synchronization for concurrent access
+- **Grid**: Requires external synchronization for concurrent access; views share cells, so they need the same lock as the original
 - **MTree.SelectOneChildByEachValue**: Context-aware concurrent child selection with proper goroutine synchronization
 
 ### Complexity Summary
@@ -767,6 +825,7 @@ All data structures return copies of nodes during Pop/Shift/Dequeue operations w
 | DAG            | O(1)                     | O(1)                     | O(V+E) cycle detection   | O(V+E) |
 | LRU Cache      | O(1)                     | O(1) delete/evict        | O(1)                     | O(n)   |
 | Ring Cache     | O(1)                     | O(min(range, capacity))  | O(1)                     | O(capacity) |
+| Grid           | O(1) set                 | N/A                      | O(1) get                 | O(rows × columns) |
 
 ### Performance Optimizations
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Go data structures library (`go-datalib` v5) providing fundamental data structures including linked lists, stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), directed acyclic graphs, LRU and ring caches, and a thread-safe serial ID generator. The module uses modern Go features including generics and range-over-func iterators.
+This is a Go data structures library (`go-datalib` v5) providing fundamental data structures including linked lists, stacks, queues, trees (BST, B-tree, heap, Fenwick, segment, multi-way), directed acyclic graphs, LRU and ring caches, a two-dimensional grid, and a thread-safe serial ID generator. The module uses modern Go features including generics and range-over-func iterators.
 
 **Module:** `github.com/barnowlsnest/go-datalib/v5` (see `go.mod` for the required Go version)
 
@@ -32,7 +32,7 @@ This is a Go data structures library (`go-datalib` v5) providing fundamental dat
 
 ### Core Components
 
-The library is structured with a layered architecture across seven packages:
+The library is structured with a layered architecture across eight packages:
 
 1. **Node Package** (`pkg/node/`): Provides the fundamental `Node` type for doubly-linked list structures
    - Constructors: `New(id, next, prev)` and `ID(id)` (shorthand for an unlinked node)
@@ -93,6 +93,15 @@ The library is structured with a layered architecture across seven packages:
    - FNV-1a hashing for key distribution
    - `NSum(from, to uint64) uint64` for order-independent hash combining (golden-ratio mixing)
 
+8. **Grid Package** (`pkg/grid/`): Generic two-dimensional grid of fixed size
+   - `Flattened[T any]` backed by one slice: cell offset = `row*rowStep + column*colStep`. `Pos{Row, Col}` names a cell
+   - Constructors: `NewFlattened(rows, columns)` (zero-filled), `FromRows([][]T)`, `FromSlice(rows, columns, values)`; the last two copy their input
+   - Cells and size: `GetCell()`, `SetCell()`, `InBounds()`, `Fill()`, `Rows()`, `Cols()`, `Len()`
+   - Iteration: `All()`, `Neighbors4()`, `Neighbors8()` returning `iter.Seq2[Pos, T]`; `Row()`, `RowAsc()`, `RowDesc()`, `Column()`, `ColumnAsc()`, `ColumnDesc()` returning `iter.Seq2[int, T]`. Out-of-range arguments yield nothing
+   - Views that share cells: `Transposed()`, `SubGrid()`. Independent copies: `Clone()`, `ToRows()`
+   - Errors: `ErrOutOfRowsRange`, `ErrOutOfColumnsRange`, `ErrNegativeDimension`, `ErrTooLarge`, `ErrUnequalRows`, `ErrSizeMismatch`
+   - Invariants: `rows*columns` always fits in an int; the `values` of a `SubGrid` may also hold cells outside the view, so use `Len()` rather than `len(values)` and go through `offset()`; a grid may have many rows but no cells, so loops over all rows must return early when `Len() == 0`
+
 ### Key Dependencies
 
 - `github.com/google/uuid` — UUID generation (DAG package)
@@ -105,7 +114,7 @@ Iterators come from the stdlib `iter` package, and sorting from stdlib `slices`;
 
 ### Design Patterns
 
-- **Generics**: Extensive use throughout tree, heap, LRU, and ring implementations
+- **Generics**: Extensive use throughout tree, heap, LRU, ring, and grid implementations
 - **Options pattern**: Tree node and B-tree creation via functional options
 - **Clean separation of concerns**: Node handles structure, higher-level types handle operations
 - **Memory safety**: Node copies are returned during Pop/Shift to prevent memory leaks
@@ -124,6 +133,7 @@ The project uses comprehensive test suites with testify:
 - **LRU package**: Capacity defaulting, hit/miss behavior, eviction order, delete, clear, and recency preservation
 - **Ring package**: Slot replacement, range reads and deletes, largest-ID edge cases, random operations checked against a simple model, concurrency (run with `-race`), and benchmarks against `pkg/lru`
 - **Serial package**: Concurrency tests and benchmarks for sharded ID generation
+- **Grid package**: Construction and overflow checks, cell bounds, iterators, neighbors, views sharing cells, and independent copies
 - **Coverage**: All packages maintain thorough test coverage; 80% minimum enforced
 
 ### Continuous Integration
@@ -138,7 +148,7 @@ Both resolve the toolchain from `go-version-file: go.mod`, so bumping the Go ver
 
 - All struct fields are private; use provided getter/setter methods
 - Node IDs are uint64 and immutable after creation
-- LinkedList, Stack, and Queue are not thread-safe; external synchronization required for concurrent access
+- LinkedList, Stack, Queue, and Grid are not thread-safe; external synchronization required for concurrent access
 - Serial package is thread-safe by design (sharded atomics); LRU is thread-safe via an internal mutex; Ring via an internal read-write mutex
 - Test files use testify/assert and testify/suite for organized test structure
 
