@@ -77,7 +77,7 @@ The library is structured with a layered architecture across eight packages:
 5. **LRU Package** (`pkg/lru/`): Generic, thread-safe Least-Recently-Used cache
    - `LRU[T any]` keyed by `uint64` with `*T` values, backed by `pkg/list.LinkedList` (recency order) plus a map for O(1) lookup
    - `New(capacity int)` falls back to `defaultLRUCapacity` (1024) for non-positive capacity
-   - `Put()`, `Get()` (returns `ErrCacheMiss` on miss), `GetRange()` (consecutive keys under one lock, stops at the first miss), `Delete(keys ...uint64)`, `Clear()`, `Len()`, and eviction of the least-recently-used entry at capacity
+   - `Put()`, `Get()` (returns `ErrCacheMiss` on miss), `GetRange()` (consecutive keys under one lock, stops at the first miss), `Delete(keys ...uint64)`, `DeleteRange()` (work bounded by the cache size), `Clear()`, `Len()`, and eviction of the least-recently-used entry at capacity
    - Synchronized via an internal `sync.Mutex`
 
 6. **Ring Package** (`pkg/ring/`): Generic, thread-safe cache of the newest entries of a sequence
@@ -95,18 +95,22 @@ The library is structured with a layered architecture across eight packages:
 
 8. **Grid Package** (`pkg/grid/`): Generic two-dimensional grid of fixed size
    - `Flattened[T any]` backed by one slice: cell offset = `row*rowStep + column*colStep`. `Pos{Row, Col}` names a cell
-   - Constructors: `NewFlattened(rows, columns)` (zero-filled), `FromRows([][]T)`, `FromSlice(rows, columns, values)`; the last two copy their input
+   - Constructors: `NewFlattened(rows, columns)` (zero-filled), `WithRows([][]T)`, `WithSlice(rows, columns, values)`; the last two copy their input
    - Cells and size: `GetCell()`, `SetCell()`, `InBounds()`, `Fill()`, `Rows()`, `Cols()`, `Len()`
    - Iteration: `All()`, `Neighbors4()`, `Neighbors8()` returning `iter.Seq2[Pos, T]`; `Row()`, `RowAsc()`, `RowDesc()`, `Column()`, `ColumnAsc()`, `ColumnDesc()` returning `iter.Seq2[int, T]`. Out-of-range arguments yield nothing
    - Views that share cells: `Transposed()`, `SubGrid()`. Independent copies: `Clone()`, `ToRows()`
    - Errors: `ErrOutOfRowsRange`, `ErrOutOfColumnsRange`, `ErrNegativeDimension`, `ErrTooLarge`, `ErrUnequalRows`, `ErrSizeMismatch`
    - Invariants: `rows*columns` always fits in an int; the `values` of a `SubGrid` may also hold cells outside the view, so use `Len()` rather than `len(values)` and go through `offset()`; a grid may have many rows but no cells, so loops over all rows must return early when `Len() == 0`
+   - Path finding, methods that take `moves`, either `Orthogonal` or `WithDiagonals`:
+     - `BFS(start, moves, passable)` returns `iter.Seq2[Pos, int]`: reachable cells with their distance, nearest first. The start always counts as passable; out of range yields nothing
+     - `ShortestPath(from, to, moves, cost)` is a generic method (Go 1.27) over the cost type; it returns the cells, the total cost and an error. Dijkstra on `tree.NewIndexedHeap`; `cost(from, to, value)` returns any integer or float type, and false to forbid a move. A step must be removed from the heap before its total changes
+     - Errors: `ErrNoPath`, `ErrInvalidCost` (negative or NaN), `ErrCostOverflow`, and the out-of-range errors above
 
 ### Key Dependencies
 
 - `github.com/google/uuid` — UUID generation (DAG package)
 - `github.com/stretchr/testify` — Testing framework
-- `golang.org/x/exp` — Numeric constraints (`constraints` package, used by Fenwick)
+- `golang.org/x/exp` — Numeric constraints (`constraints` package, used by Fenwick and grid path costs)
 - `golang.org/x/sync` — Errgroup for concurrent operations (tree node selection)
 - `golang.org/x/sys` — `cpu.CacheLinePad` for architecture-aware shard padding (serial package)
 
@@ -133,7 +137,7 @@ The project uses comprehensive test suites with testify:
 - **LRU package**: Capacity defaulting, hit/miss behavior, eviction order, delete, clear, and recency preservation
 - **Ring package**: Slot replacement, range reads and deletes, largest-ID edge cases, random operations checked against a simple model, concurrency (run with `-race`), and benchmarks against `pkg/lru`
 - **Serial package**: Concurrency tests and benchmarks for sharded ID generation
-- **Grid package**: Construction and overflow checks, cell bounds, iterators, neighbors, views sharing cells, and independent copies
+- **Grid package**: Construction and overflow checks, cell bounds, iterators, neighbors, views sharing cells, independent copies, and path finding on random grids checked against a simple model. Path tests need costs that depend on the direction of a move, otherwise a cheaper way to a known cell never occurs
 - **Coverage**: All packages maintain thorough test coverage; 80% minimum enforced
 
 ### Continuous Integration

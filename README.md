@@ -52,6 +52,7 @@ ring caches, a two-dimensional grid, and a sharded ID generator.
 
 #### Grids
 - **Grid** - Generic two-dimensional grid stored in one flat slice, with row, column and neighbor iteration, and transposed and sub-grid views that copy nothing
+- **Grid paths** - Breadth-first search (also a flood fill) and cheapest paths between grid cells, with 4 or 8 directions
 
 #### Caching
 - **LRU (Least Recently Used)** - Generic, thread-safe LRU cache with O(1) `Put`/`Get`/`Delete`, `Clear`, and automatic eviction of the least recently used entry at capacity
@@ -144,6 +145,12 @@ only change the steps between rows and columns: `Transposed` swaps them, and `Su
 keeps them but starts at another cell.
 
 ![pkg/grid: cell lookup, neighbors, transposed view, and a fill through a sub-grid](assets/grid.svg)
+
+`BFS` spreads from the start wave by wave, so it yields the nearest cells first.
+`ShortestPath` always continues from the cell with the lowest total cost, so it takes a
+longer way around when that is cheaper.
+
+![pkg/grid: BFS distances around a wall, and the cheapest path avoiding an expensive cell](assets/grid-path.svg)
 
 ## Installation
 
@@ -718,13 +725,13 @@ import (
 	"github.com/barnowlsnest/go-datalib/v5/pkg/grid"
 )
 
-g, err := grid.FromRows([][]int{
+g, err := grid.WithRows([][]int{
 	{1, 2, 3},
 	{4, 5, 6},
 	{7, 8, 9},
 })
 // Also: grid.NewFlattened[int](3, 3) for a zero-filled grid, and
-// grid.FromSlice(3, 3, values) for values listed row by row
+// grid.WithSlice(3, 3, values) for values listed row by row
 
 // Read and write cells by row and column
 value, err := g.GetCell(1, 2)  // Returns 6, nil
@@ -753,6 +760,38 @@ flipped := g.Transposed()            // Rows become columns
 // Independent copies
 clone := g.Clone()
 rows := flipped.ToRows()  // [][]int{{10, 4, 7}, {2, 0, 0}, {3, 0, 0}}
+```
+
+### Grid Paths
+
+```go
+import (
+	"errors"
+	"fmt"
+	"github.com/barnowlsnest/go-datalib/v5/pkg/grid"
+)
+
+// Each cell holds the cost of entering it; 0 is a wall
+g, err := grid.WithRows([][]int{
+	{1, 9, 1},
+	{1, 0, 1},
+	{1, 1, 1},
+})
+start, end := grid.Pos{Row: 0, Col: 0}, grid.Pos{Row: 0, Col: 2}
+
+// Visit reachable cells, nearest first. grid.WithDiagonals adds diagonal moves.
+isOpen := func(_ grid.Pos, v int) bool { return v != 0 }
+for pos, distance := range g.BFS(start, grid.Orthogonal, isOpen) {
+	fmt.Println(pos.Row, pos.Col, distance)
+}
+
+// Find the cheapest path. The cost may depend on both cells; false forbids the move.
+cells, total, err := g.ShortestPath(start, end, grid.Orthogonal,
+	func(_, _ grid.Pos, v int) (int, bool) { return v, v != 0 })
+// total is 6: down, around the wall and up again, as the direct way costs 10
+if errors.Is(err, grid.ErrNoPath) {
+	// end cannot be reached
+}
 ```
 
 ## Performance
@@ -826,6 +865,8 @@ All data structures return copies of nodes during Pop/Shift/Dequeue operations w
 | LRU Cache      | O(1)                     | O(1) delete/evict        | O(1)                     | O(n)   |
 | Ring Cache     | O(1)                     | O(min(range, capacity))  | O(1)                     | O(capacity) |
 | Grid           | O(1) set                 | N/A                      | O(1) get                 | O(rows × columns) |
+
+On a grid of n cells, `BFS` takes O(n) time and `ShortestPath` O(n log n); both use O(n) memory.
 
 ### Performance Optimizations
 

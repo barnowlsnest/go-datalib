@@ -4,6 +4,7 @@ import (
 	"iter"
 	"math"
 	"math/bits"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -455,7 +456,7 @@ func (s *FlattenedTestSuite) TestFromRows() {
 	}
 	for name, tt := range tests {
 		s.Run(name, func() {
-			g, err := FromRows(tt.rows)
+			g, err := WithRows(tt.rows)
 			s.Require().NoError(err)
 			s.Equal(len(tt.rows), g.Rows())
 			s.Equal(tt.columns, g.Cols())
@@ -473,7 +474,7 @@ func (s *FlattenedTestSuite) TestFromRows_UnequalRows() {
 	}
 	for name, tt := range tests {
 		s.Run(name, func() {
-			g, err := FromRows(tt.rows)
+			g, err := WithRows(tt.rows)
 			s.Require().ErrorIs(err, ErrUnequalRows)
 			s.Require().Nil(g)
 		})
@@ -483,14 +484,14 @@ func (s *FlattenedTestSuite) TestFromRows_UnequalRows() {
 // Cells of type struct{} take no memory, so rows this long can be built.
 func (s *FlattenedTestSuite) TestFromRows_TooLarge() {
 	row := make([]struct{}, math.MaxInt)
-	g, err := FromRows([][]struct{}{row, row})
+	g, err := WithRows([][]struct{}{row, row})
 	s.Require().ErrorIs(err, ErrTooLarge)
 	s.Require().Nil(g)
 }
 
 func (s *FlattenedTestSuite) TestFromRows_CopiesInput() {
 	rows := [][]int{{1, 2}, {3, 4}}
-	g, err := FromRows(rows)
+	g, err := WithRows(rows)
 	s.Require().NoError(err)
 
 	rows[0][0] = 99
@@ -501,7 +502,7 @@ func (s *FlattenedTestSuite) TestFromRows_CopiesInput() {
 
 func (s *FlattenedTestSuite) TestFromSlice() {
 	values := []int{1, 2, 3, 4, 5, 6}
-	g, err := FromSlice(2, 3, values)
+	g, err := WithSlice(2, 3, values)
 	s.Require().NoError(err)
 	s.Equal(2, g.Rows())
 	s.Equal(3, g.Cols())
@@ -514,7 +515,7 @@ func (s *FlattenedTestSuite) TestFromSlice() {
 }
 
 func (s *FlattenedTestSuite) TestFromSlice_Empty() {
-	g, err := FromSlice[int](0, 3, nil)
+	g, err := WithSlice[int](0, 3, nil)
 	s.Require().NoError(err)
 	s.Equal(0, g.Rows())
 	s.Equal(3, g.Cols())
@@ -536,7 +537,7 @@ func (s *FlattenedTestSuite) TestFromSlice_Invalid() {
 	}
 	for name, tt := range tests {
 		s.Run(name, func() {
-			g, err := FromSlice(tt.rows, tt.columns, tt.values)
+			g, err := WithSlice(tt.rows, tt.columns, tt.values)
 			s.Require().ErrorIs(err, tt.want)
 			s.Require().Nil(g)
 		})
@@ -952,5 +953,344 @@ func (s *FlattenedTestSuite) TestSubGrid_Invalid() {
 			s.Require().ErrorIs(err, tt.want)
 			s.Require().Nil(sub)
 		})
+	}
+}
+
+type PathTestSuite struct {
+	suite.Suite
+}
+
+func TestPathTestSuite(t *testing.T) {
+	suite.Run(t, new(PathTestSuite))
+}
+
+// parse returns a grid with one cell per character.
+func (s *PathTestSuite) parse(lines ...string) *Flattened[byte] {
+	s.T().Helper()
+	rows := make([][]byte, 0, len(lines))
+	for _, line := range lines {
+		rows = append(rows, []byte(line))
+	}
+	g, err := WithRows(rows)
+	s.Require().NoError(err)
+
+	return g
+}
+
+// requireConnected checks that each move of path goes to an adjacent cell and
+// that the costs of its moves add up to total.
+func (s *PathTestSuite) requireConnected(g *Flattened[byte], path []Pos, moves Moves, total int) {
+	s.T().Helper()
+	sum := 0
+	for i := 1; i < len(path); i++ {
+		adjacent := false
+		for pos, value := range g.reachable(path[i-1], moves) {
+			if pos == path[i] {
+				adjacent = true
+				cost, ok := rowChangeCost(path[i-1], pos, value)
+				s.Require().True(ok)
+				sum += cost
+			}
+		}
+		s.Require().True(adjacent, "%v to %v", path[i-1], path[i])
+	}
+	s.Require().Equal(total, sum)
+}
+
+func open(_ Pos, value byte) bool {
+	return value != '#'
+}
+
+// digitCost is the digit in the cell moved to; '#' is a wall.
+func digitCost(_, _ Pos, value byte) (int, bool) {
+	return int(value) - '0', value != '#'
+}
+
+// rowChangeCost is digitCost plus 5 for a move to another row. The first way
+// found to a cell is then not always the cheapest.
+func rowChangeCost(from, to Pos, value byte) (int, bool) {
+	cost, ok := digitCost(from, to, value)
+	if from.Row != to.Row {
+		cost += 5
+	}
+
+	return cost, ok
+}
+
+func (s *PathTestSuite) TestBFS_Distances() {
+	tests := map[string]struct {
+		lines []string
+		start Pos
+		moves Moves
+		want  []string // distances; '.' is a cell that is not yielded
+	}{
+		"open grid": {
+			lines: []string{"...", "...", "..."},
+			start: Pos{Row: 1, Col: 1},
+			moves: Orthogonal,
+			want:  []string{"212", "101", "212"},
+		},
+		"open grid, diagonals": {
+			lines: []string{"...", "...", "..."},
+			start: Pos{Row: 1, Col: 1},
+			moves: WithDiagonals,
+			want:  []string{"111", "101", "111"},
+		},
+		"around a wall": {
+			lines: []string{".#.", ".#.", "..."},
+			start: Pos{Row: 0, Col: 0},
+			moves: Orthogonal,
+			want:  []string{"0.6", "1.5", "234"},
+		},
+		"closed region": {
+			lines: []string{"..#.", "..#.", "###."},
+			start: Pos{Row: 0, Col: 0},
+			moves: Orthogonal,
+			want:  []string{"01..", "12..", "...."},
+		},
+		"start is a wall": {
+			lines: []string{"#.."},
+			start: Pos{Row: 0, Col: 0},
+			moves: Orthogonal,
+			want:  []string{"012"},
+		},
+		"start out of range": {
+			lines: []string{"..."},
+			start: Pos{Row: 0, Col: 3},
+			moves: Orthogonal,
+			want:  []string{"..."},
+		},
+		"empty grid": {
+			lines: nil,
+			start: Pos{Row: 0, Col: 0},
+			moves: Orthogonal,
+			want:  nil,
+		},
+	}
+	for name, tt := range tests {
+		s.Run(name, func() {
+			g := s.parse(tt.lines...)
+			got := g.Clone()
+			got.Fill('.')
+			last := 0
+			for pos, distance := range g.BFS(tt.start, tt.moves, open) {
+				s.Require().GreaterOrEqual(distance, last, "nearest first")
+				last = distance
+				before, err := got.GetCell(pos.Row, pos.Col)
+				s.Require().NoError(err)
+				s.Require().Equal(byte('.'), before, "%v yielded twice", pos)
+				s.Require().NoError(got.SetCell(pos.Row, pos.Col, '0'+byte(distance)))
+			}
+			s.Equal(s.parse(tt.want...), got)
+		})
+	}
+}
+
+func (s *PathTestSuite) TestBFS_StopsEarlyAndRestarts() {
+	seq := s.parse("....").BFS(Pos{}, Orthogonal, open)
+	for range 2 {
+		var got []Pos
+		for pos, distance := range seq {
+			got = append(got, pos)
+			if distance == 1 {
+				break
+			}
+		}
+		s.Equal([]Pos{{Row: 0, Col: 0}, {Row: 0, Col: 1}}, got)
+	}
+}
+
+func (s *PathTestSuite) TestBFS_AsksOncePerCell() {
+	calls := map[Pos]int{}
+	for range s.parse("...", ".#.", "...").BFS(Pos{}, WithDiagonals, func(pos Pos, value byte) bool {
+		calls[pos]++
+		return open(pos, value)
+	}) {
+		continue
+	}
+	s.Len(calls, 8)
+	for pos, n := range calls {
+		s.Equal(1, n, "%v", pos)
+	}
+}
+
+func (s *PathTestSuite) TestShortestPath() {
+	tests := map[string]struct {
+		lines []string
+		from  Pos
+		to    Pos
+		moves Moves
+		want  []Pos
+		total int
+	}{
+		"same cell": {
+			lines: []string{"9"},
+			moves: Orthogonal,
+			want:  []Pos{{Row: 0, Col: 0}},
+			total: 0,
+		},
+		"cheaper detour": {
+			lines: []string{"191", "111"},
+			to:    Pos{Row: 0, Col: 2},
+			moves: Orthogonal,
+			want: []Pos{
+				{Row: 0, Col: 0}, {Row: 1, Col: 0}, {Row: 1, Col: 1}, {Row: 1, Col: 2}, {Row: 0, Col: 2},
+			},
+			total: 4,
+		},
+		"diagonal": {
+			lines: []string{"191", "111"},
+			to:    Pos{Row: 0, Col: 2},
+			moves: WithDiagonals,
+			want:  []Pos{{Row: 0, Col: 0}, {Row: 1, Col: 1}, {Row: 0, Col: 2}},
+			total: 2,
+		},
+		"free moves": {
+			lines: []string{"000"},
+			from:  Pos{Row: 0, Col: 2},
+			moves: Orthogonal,
+			want:  []Pos{{Row: 0, Col: 2}, {Row: 0, Col: 1}, {Row: 0, Col: 0}},
+			total: 0,
+		},
+	}
+	for name, tt := range tests {
+		s.Run(name, func() {
+			got, total, err := s.parse(tt.lines...).ShortestPath(tt.from, tt.to, tt.moves, digitCost)
+			s.Require().NoError(err)
+			s.Equal(tt.want, got)
+			s.Equal(tt.total, total)
+		})
+	}
+}
+
+// The end is first reached by one expensive diagonal move, then by two cheap ones.
+func (s *PathTestSuite) TestShortestPath_ReplacesExpensiveWay() {
+	got, total, err := s.parse("11", "91").ShortestPath(Pos{}, Pos{Row: 1, Col: 1}, WithDiagonals,
+		func(from, to Pos, value byte) (int, bool) {
+			if from.Row != to.Row && from.Col != to.Col {
+				return 10, true
+			}
+			return digitCost(from, to, value)
+		})
+	s.Require().NoError(err)
+	s.Equal([]Pos{{Row: 0, Col: 0}, {Row: 0, Col: 1}, {Row: 1, Col: 1}}, got)
+	s.Equal(2, total)
+}
+
+// The cost may depend on the direction of a move: here only going up is allowed.
+func (s *PathTestSuite) TestShortestPath_OneWay() {
+	g := s.parse("12")
+	left, right := Pos{Row: 0, Col: 0}, Pos{Row: 0, Col: 1}
+	uphill := func(from, _ Pos, value byte) (float64, bool) {
+		height, err := g.GetCell(from.Row, from.Col)
+		s.Require().NoError(err)
+		return 0.5, value > height
+	}
+
+	got, total, err := g.ShortestPath(left, right, Orthogonal, uphill)
+	s.Require().NoError(err)
+	s.Equal([]Pos{left, right}, got)
+	s.InDelta(0.5, total, 0)
+
+	_, _, err = g.ShortestPath(right, left, Orthogonal, uphill)
+	s.Require().ErrorIs(err, ErrNoPath)
+}
+
+func (s *PathTestSuite) TestShortestPath_Errors() {
+	tests := map[string]struct {
+		lines []string
+		from  Pos
+		to    Pos
+		want  error
+	}{
+		"walled off":         {lines: []string{"1#1"}, to: Pos{Row: 0, Col: 2}, want: ErrNoPath},
+		"target is a wall":   {lines: []string{"1#"}, to: Pos{Row: 0, Col: 1}, want: ErrNoPath},
+		"start out of range": {lines: []string{"11"}, from: Pos{Row: -1, Col: 0}, want: ErrOutOfRowsRange},
+		"end out of range":   {lines: []string{"11"}, to: Pos{Row: 0, Col: 2}, want: ErrOutOfColumnsRange},
+		"empty grid":         {lines: nil, want: ErrOutOfRowsRange},
+		"negative cost":      {lines: []string{"1/"}, to: Pos{Row: 0, Col: 1}, want: ErrInvalidCost},
+	}
+	for name, tt := range tests {
+		s.Run(name, func() {
+			got, total, err := s.parse(tt.lines...).ShortestPath(tt.from, tt.to, Orthogonal, digitCost)
+			s.Require().ErrorIs(err, tt.want)
+			s.Nil(got)
+			s.Zero(total)
+		})
+	}
+}
+
+func (s *PathTestSuite) TestShortestPath_NaN() {
+	_, _, err := s.parse("11").ShortestPath(Pos{}, Pos{Row: 0, Col: 1}, Orthogonal,
+		func(_, _ Pos, _ byte) (float64, bool) { return math.NaN(), true })
+	s.Require().ErrorIs(err, ErrInvalidCost)
+}
+
+func (s *PathTestSuite) TestShortestPath_Overflow() {
+	g := s.parse("111")
+	end := Pos{Row: 0, Col: 2}
+
+	_, _, err := g.ShortestPath(Pos{}, end, Orthogonal,
+		func(_, _ Pos, _ byte) (int8, bool) { return 100, true })
+	s.Require().ErrorIs(err, ErrCostOverflow)
+
+	_, _, err = g.ShortestPath(Pos{}, end, Orthogonal,
+		func(_, _ Pos, _ byte) (uint8, bool) { return 200, true })
+	s.Require().ErrorIs(err, ErrCostOverflow)
+}
+
+// cheapest finds the lowest cost by relaxing every move until nothing changes.
+// It returns -1 if there is no path.
+func cheapest(g *Flattened[byte], from, to Pos, moves Moves) int {
+	totals := map[Pos]int{from: 0}
+	for changed := true; changed; {
+		changed = false
+		for pos := range g.All() {
+			total, ok := totals[pos]
+			if !ok {
+				continue
+			}
+			for neighbor, value := range g.reachable(pos, moves) {
+				cost, allowed := rowChangeCost(pos, neighbor, value)
+				known, seen := totals[neighbor]
+				if allowed && (!seen || total+cost < known) {
+					totals[neighbor] = total + cost
+					changed = true
+				}
+			}
+		}
+	}
+	if total, ok := totals[to]; ok {
+		return total
+	}
+
+	return -1
+}
+
+func (s *PathTestSuite) TestShortestPath_MatchesSimpleModel() {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 300 {
+		rows, columns := 1+rnd.IntN(8), 1+rnd.IntN(8)
+		g, err := NewFlattened[byte](rows, columns)
+		s.Require().NoError(err)
+		for pos := range g.All() {
+			s.Require().NoError(g.SetCell(pos.Row, pos.Col, "0123456789###"[rnd.IntN(13)]))
+		}
+		view := g.Transposed() // steps between cells differ from a plain grid
+		from := Pos{Row: rnd.IntN(columns), Col: rnd.IntN(rows)}
+		to := Pos{Row: rnd.IntN(columns), Col: rnd.IntN(rows)}
+		for _, moves := range []Moves{Orthogonal, WithDiagonals} {
+			want := cheapest(view, from, to, moves)
+			got, total, err := view.ShortestPath(from, to, moves, rowChangeCost)
+			if want < 0 {
+				s.Require().ErrorIs(err, ErrNoPath)
+				continue
+			}
+			s.Require().NoError(err)
+			s.Require().Equal(want, total)
+			s.Require().Equal(from, got[0])
+			s.Require().Equal(to, got[len(got)-1])
+			s.requireConnected(view, got, moves, total)
+		}
 	}
 }
